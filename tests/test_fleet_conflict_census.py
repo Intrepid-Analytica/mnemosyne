@@ -89,6 +89,8 @@ def fleet_env(tmp_path, monkeypatch):
     # Ambient overrides would redirect the shared-surface classification
     # away from the fixture and make these tests host-dependent.
     monkeypatch.delenv("MNEMOSYNE_SHARED_DB_PATH", raising=False)
+    monkeypatch.delenv(fleet_census.SHARED_PUBLISHED_ENV, raising=False)
+    monkeypatch.delenv(fleet_census.SHARED_INBOX_ENV, raising=False)
     monkeypatch.delenv("MNEMOSYNE_HOME", raising=False)
     monkeypatch.delenv("MNEMOSYNE_FLEET_CENSUS", raising=False)
     return root

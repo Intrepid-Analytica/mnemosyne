@@ -232,6 +232,8 @@ def hermetic_env(monkeypatch):
     for name in (
         fleet_census.FLEET_ROOT_ENV,
         "MNEMOSYNE_SHARED_DB_PATH",
+        fleet_census.SHARED_PUBLISHED_ENV,
+        fleet_census.SHARED_INBOX_ENV,
         "MNEMOSYNE_HOME",
         fh.HANDSHAKE_ENV,
         fh.PROBE_TIMEOUT_ENV,

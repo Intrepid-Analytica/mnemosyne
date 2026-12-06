@@ -149,13 +149,34 @@ def default_fleet_root() -> Path:
     return home
 
 
+#: Split shared storage: agents read only the published (verified) DB and
+#: write only to the inbox. Set together; neither falls back to the other.
+SHARED_PUBLISHED_ENV = "MNEMOSYNE_SHARED_PUBLISHED_DB_PATH"
+SHARED_INBOX_ENV = "MNEMOSYNE_SHARED_INBOX_DB_PATH"
+
+
+class SharedPathsUnset(ValueError):
+    """Split shared storage is configured without its published DB path."""
+
+
 def shared_db_path(root: Path) -> Path:
     """Return the shared-surface bank, resolved the way the MCP surface does.
 
-    Same precedence as ``mcp_tools._shared_db_path``: an explicit
+    With split shared storage in use (either split variable set), this is
+    the published DB; if only the inbox is set it raises
+    :class:`SharedPathsUnset` rather than fall back to the legacy location.
+    Otherwise, same precedence as ``mcp_tools._shared_db_path``: an explicit
     ``MNEMOSYNE_SHARED_DB_PATH``, else ``MNEMOSYNE_HOME``/data/shared, else
     ``<root>/mnemosyne/data/shared/mnemosyne.db``.
     """
+    published = os.environ.get(SHARED_PUBLISHED_ENV, "").strip()
+    if published:
+        return Path(published).expanduser()
+    if os.environ.get(SHARED_INBOX_ENV, "").strip():
+        raise SharedPathsUnset(
+            f"{SHARED_INBOX_ENV} is set but {SHARED_PUBLISHED_ENV} is not; "
+            "the shared surface will not fall back to the legacy shared DB"
+        )
     override = os.environ.get("MNEMOSYNE_SHARED_DB_PATH")
     if override:
         return Path(override).expanduser()

@@ -789,9 +789,16 @@ def _probe_scope(
             failure["error_message"] = f"fleet scope resolution failed: {exc}"[:500]
             return [], [failure]
 
-    surface = shared_db if shared_db is not None else (
-        fleet_census.shared_db_path(fleet_root) if fleet_root is not None else None
-    )
+    surface = shared_db
+    if surface is None and fleet_root is not None:
+        try:
+            surface = fleet_census.shared_db_path(fleet_root)
+        except fleet_census.SharedPathsUnset as exc:
+            # A half-configured split must not quietly probe the legacy shared DB.
+            failure = _failure(Path(fleet_root), exc)
+            failure["error_class"] = "scope_error"
+            failure["error_message"] = f"fleet scope resolution failed: {exc}"[:500]
+            return [], [failure]
     surface = _resolve(surface) if surface is not None else None
     root_bank = _resolve(root_bank) if root_bank is not None else None
 
