@@ -73,6 +73,8 @@ ENV_VAR_MAP: Dict[str, str] = {
     "backup_dir": "MNEMOSYNE_BACKUP_DIR",
     "blob_dir": "MNEMOSYNE_BLOB_DIR",
     "shared_db_path": "MNEMOSYNE_SHARED_DB_PATH",
+    "shared_published_db_path": "MNEMOSYNE_SHARED_PUBLISHED_DB_PATH",
+    "shared_inbox_db_path": "MNEMOSYNE_SHARED_INBOX_DB_PATH",
     # Embeddings
     "embedding_model": "MNEMOSYNE_EMBEDDING_MODEL",
     "embedding_dim": "MNEMOSYNE_EMBEDDING_DIM",

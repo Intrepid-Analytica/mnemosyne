@@ -31,6 +31,7 @@ except ImportError:
     CallToolResult = None
     ErrorData = None
 
+from mnemosyne.core import fleet_census
 from mnemosyne.core.beam import (
     BeamMemory,
     MemoryIdConflictError,
@@ -239,6 +240,36 @@ def _create_surface_instance() -> BeamMemory:
     shared_path = _shared_db_path()
     shared_path.parent.mkdir(parents=True, exist_ok=True)
     return BeamMemory(session_id="mcp_shared_surface", db_path=shared_path)
+
+
+_SHARED_OWNER_ONLY = (
+    "Shared facts change only through the owner CLI after verification; "
+    "agents cannot edit or delete them."
+)
+
+
+def _shared_split_paths() -> "tuple[Path, Path] | None":
+    """Return (published, inbox) under split shared storage, else None.
+
+    Agents read only the published (verified) DB and write only to the inbox.
+    Neither path falls back to the other or to the legacy shared DB: with only
+    one of the two variables set this raises ``SharedPathsUnset``.
+    """
+    published = os.environ.get(fleet_census.SHARED_PUBLISHED_ENV, "").strip()
+    inbox = os.environ.get(fleet_census.SHARED_INBOX_ENV, "").strip()
+    if not published and not inbox:
+        return None
+    if not published or not inbox:
+        raise fleet_census.SharedPathsUnset(
+            f"set both {fleet_census.SHARED_PUBLISHED_ENV} and "
+            f"{fleet_census.SHARED_INBOX_ENV}; the shared tools will not fall "
+            "back to the legacy shared DB"
+        )
+    return Path(published).expanduser(), Path(inbox).expanduser()
+
+
+def _shared_paths_unset(exc: Exception) -> Dict[str, Any]:
+    return {"error": "shared_paths_unset", "detail": str(exc)}
 
 
 def _resolve_bank(arguments: Dict[str, Any]) -> str:
@@ -500,7 +531,15 @@ def _handle_shared_remember(arguments: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(metadata, dict):
         return {"error": "metadata must be an object"}
 
-    surface_beam = _create_surface_instance()
+    try:
+        split = _shared_split_paths()
+    except fleet_census.SharedPathsUnset as exc:
+        return _shared_paths_unset(exc)
+    if split is None:
+        surface_beam = _create_surface_instance()
+    else:
+        split[1].parent.mkdir(parents=True, exist_ok=True)
+        surface_beam = BeamMemory(session_id="mcp_shared_surface", db_path=split[1])
     import hashlib
     normalized = " ".join(str(content).lower().split())
     content_hash = hashlib.sha256(f"surface:v1:{normalized}".encode("utf-8")).hexdigest()[:24]
@@ -531,6 +570,15 @@ def _handle_shared_remember(arguments: Dict[str, Any]) -> Dict[str, Any]:
     if memory_id is None:
         return {"status": "filtered_shared", "kind": kind}
 
+    if split is not None:
+        return {
+            "status": "pending_verification",
+            "memory_id": memory_id,
+            "content_preview": surface_content[:120],
+            "inbox_db": str(split[1]),
+            "kind": kind,
+            "note": "Queued for verification; shared_recall returns it once verified.",
+        }
     return {
         "status": "stored_shared",
         "memory_id": memory_id,
@@ -546,13 +594,29 @@ def _handle_shared_recall(arguments: Dict[str, Any]) -> Dict[str, Any]:
     if not query:
         return {"error": "query is required"}
     top_k = int(arguments.get("limit", 5))
-    surface_beam = _create_surface_instance()
+    try:
+        split = _shared_split_paths()
+    except fleet_census.SharedPathsUnset as exc:
+        return _shared_paths_unset(exc)
+    if split is None:
+        rows = _create_surface_instance().recall(query, top_k=top_k)
+        where = {"shared_db": str(_shared_db_path())}
+    elif not split[0].exists():
+        return {"query": query, "count": 0, "published": False, "results": []}
+    else:
+        surface_beam = BeamMemory(session_id="mcp_shared_surface", db_path=split[0],
+                                  read_only=True)
+        try:
+            rows = surface_beam.recall(query, top_k=top_k)
+        finally:
+            surface_beam.conn.close()
+        where = {"published": True, "published_db": str(split[0])}
     results = []
-    for r in surface_beam.recall(query, top_k=top_k):
+    for r in rows:
         r = dict(r)
         r["shared_surface"] = True
         results.append(r)
-    return {"query": query, "count": len(results), "shared_db": str(_shared_db_path()), "results": results}
+    return {"query": query, "count": len(results), **where, "results": results}
 
 
 def _handle_shared_forget(arguments: Dict[str, Any]) -> Dict[str, Any]:
@@ -560,6 +624,12 @@ def _handle_shared_forget(arguments: Dict[str, Any]) -> Dict[str, Any]:
     memory_id = (arguments.get("memory_id") or "").strip()
     if not memory_id:
         return {"error": "memory_id is required"}
+    try:
+        split = _shared_split_paths()
+    except fleet_census.SharedPathsUnset as exc:
+        return _shared_paths_unset(exc)
+    if split is not None:
+        return {"error": "owner_only", "memory_id": memory_id, "detail": _SHARED_OWNER_ONLY}
     surface_beam = _create_surface_instance()
     ok = surface_beam.forget_working(memory_id)
     return {"status": "deleted" if ok else "not_found", "memory_id": memory_id, "shared_db": str(_shared_db_path())}
@@ -567,6 +637,27 @@ def _handle_shared_forget(arguments: Dict[str, Any]) -> Dict[str, Any]:
 
 def _handle_shared_stats(arguments: Dict[str, Any]) -> Dict[str, Any]:
     """Handle mnemosyne_shared_stats tool call."""
+    try:
+        split = _shared_split_paths()
+    except fleet_census.SharedPathsUnset as exc:
+        return _shared_paths_unset(exc)
+    if split is not None:
+        out: Dict[str, Any] = {"provider": "mnemosyne_shared"}
+        for label, path in (("published", split[0]), ("inbox", split[1])):
+            if not path.exists():
+                out[label] = {"exists": False}
+                continue
+            beam = BeamMemory(session_id="mcp_shared_surface", db_path=path, read_only=True)
+            try:
+                out[label] = {
+                    "exists": True,
+                    "db": str(path),
+                    "working": _serialize(beam.get_working_stats()),
+                    "episodic": _serialize(beam.get_episodic_stats()),
+                }
+            finally:
+                beam.conn.close()
+        return out
     surface_beam = _create_surface_instance()
     return {
         "provider": "mnemosyne_shared",
@@ -680,6 +771,13 @@ def _handle_validate(arguments: Dict[str, Any]) -> Dict[str, Any]:
         }
 
     if store == "surface":
+        try:
+            split = _shared_split_paths()
+        except fleet_census.SharedPathsUnset as exc:
+            return _shared_paths_unset(exc)
+        if split is not None:
+            return {"error": "owner_only", "memory_id": memory_id, "store": store,
+                    "detail": _SHARED_OWNER_ONLY}
         target_beam = _create_surface_instance()
     else:
         mem = _create_instance(bank=bank)
