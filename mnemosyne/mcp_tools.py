@@ -571,6 +571,12 @@ def _handle_shared_remember(arguments: Dict[str, Any]) -> Dict[str, Any]:
         return {"status": "filtered_shared", "kind": kind}
 
     if split is not None:
+        # Inbox rows wait for the verifier; nothing consolidates them, so pin
+        # each one to exempt it from the working-memory TTL trim that every
+        # remember() runs (the same exemption beam uses for quarantined rows).
+        with surface_beam.conn:
+            surface_beam.conn.execute(
+                "UPDATE working_memory SET pinned = 1 WHERE id = ?", (memory_id,))
         return {
             "status": "pending_verification",
             "memory_id": memory_id,

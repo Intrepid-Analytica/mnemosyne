@@ -128,6 +128,18 @@ def test_shared_remember_queues_in_the_inbox_with_its_veracity(split):
     assert [r[0] for r in _rows(split["published"])] == ["sf_published"]
 
 
+def test_an_unverified_inbox_fact_outlives_the_working_memory_ttl(split):
+    # Inbox rows wait for the verifier, so the working-memory trim that every
+    # remember() runs must not delete them, however old they are.
+    first = handle_tool_call("mnemosyne_shared_remember",
+                             {"content": "herons nest in colonies"})
+    with closing(sqlite3.connect(split["inbox"])) as conn, conn:
+        conn.execute("UPDATE working_memory SET timestamp = ? WHERE id = ?",
+                     ("2020-01-01T00:00:00", first["memory_id"]))
+    handle_tool_call("mnemosyne_shared_remember", {"content": "egrets wade"})
+    assert first["memory_id"] in [r[0] for r in _rows(split["inbox"])]
+
+
 @pytest.mark.parametrize("action", ["attest", "update", "invalidate", "delete"])
 def test_shared_edits_and_deletes_are_owner_only(split, action):
     before = _rows(split["published"])
